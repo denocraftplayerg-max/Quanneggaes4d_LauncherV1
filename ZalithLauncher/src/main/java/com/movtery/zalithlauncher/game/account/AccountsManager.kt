@@ -215,8 +215,9 @@ object AccountsManager {
         val currentAccount = getCurrentAccount()
         val isOffline = checkLimit()
         _currentAccountFlow.update {
-            //若处于非正版状态，不允许使用账号
-            if (isOffline) null else currentAccount
+            // Allow offline accounts to be used regardless of limit check
+            // Only block Microsoft account usage when offline
+            if (isOffline && currentAccount?.isMicrosoftAccount() == true) null else currentAccount
         }
         _isOffline.update { isOffline }
     }
