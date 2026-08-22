@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <dlfcn.h>
 #include <string.h>
+#include <stdio.h>
 #include "br_loader.h"
 #include "egl_loader.h"
 
@@ -32,8 +33,14 @@ void dlsym_EGL() {
     void* dl_handle = NULL;
     char* eglName = NULL;
     char* gles = getenv("LIBGL_GLES");
+    char* ltwAngle = getenv("LTW_ANGLE");
 
-    if (gles && !strncmp(gles, "libGLESv2_angle.so", 18))
+    // LTW + ANGLE mode (detector via LTW_ANGLE env)
+    if (ltwAngle && !strncmp(ltwAngle, "1", 1))
+    {
+        eglName = "libEGL_angle.so";
+        printf("EGLLoader: Loading ANGLE EGL for LTW renderer\n");
+    } else if (gles && !strncmp(gles, "libGLESv2_angle.so", 18))
     {
         eglName = "libEGL_angle.so";
     } else {
