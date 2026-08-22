@@ -140,12 +140,12 @@ Java_com_movtery_zalithlauncher_utils_device_VulkanChecker_nativeCheckVulkan(
         LOG_I("vkEnumerateInstanceVersion unavailable, assume Vulkan 1.0");
     }
 
-    // 创建 VkInstance
+    // 创建 VkInstance - 现在支持 Vulkan 1.1
     VkApplicationInfo appInfo = {
             .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
             .pApplicationName = "ZalithLauncher",
             .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
-            .apiVersion = instanceApiVersion
+            .apiVersion = (instanceApiVersion < VK_API_VERSION_1_1) ? VK_API_VERSION_1_1 : instanceApiVersion
     };
     VkInstanceCreateInfo createInfo = {
             .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -197,7 +197,7 @@ Java_com_movtery_zalithlauncher_utils_device_VulkanChecker_nativeCheckVulkan(
     // 查询设备版本
     uint32_t deviceApiVersion = VK_API_VERSION_1_0;
 
-    // 优先使用 vkGetPhysicalDeviceProperties2 获取设备属性
+    // 优先使用 vkGetPhysicalDeviceProperties2 ��取设备属性
     if (pvkGetPhysicalDeviceProperties2) {
         VkPhysicalDeviceVulkan11Properties vk11Props = {
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
@@ -329,7 +329,7 @@ Java_com_movtery_zalithlauncher_utils_device_VulkanChecker_nativeCheckVulkan(
 
         LOG_I("Queried features via vkGetPhysicalDeviceFeatures2");
     } else if (pvkGetPhysicalDeviceFeatures) {
-        // Vulkan 1.0 降级路径：仅基础特性
+        // Vulkan 1.0 降���路径：仅基础特性
         VkPhysicalDeviceFeatures feat;
         pvkGetPhysicalDeviceFeatures(physicalDevice, &feat);
         multiDrawIndirect  = feat.multiDrawIndirect;
