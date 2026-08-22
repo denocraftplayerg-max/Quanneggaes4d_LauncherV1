@@ -8,6 +8,8 @@
 #include <string.h>
 #include <errno.h>
 #include <stdlib.h>
+#include <time.h>
+#include <signal.h>
 #include <environ/environ.h>
 
 #include "stdio_is.h"
@@ -27,13 +29,59 @@ static jmethodID logger_onEventLogged;
 static volatile jobject logListener = NULL;
 static int latestlog_fd = -1;
 
+// Log batching optimization: reduces disk syncs from per-line to batched
+#define LOG_BUFFER_SIZE 65536
+#define LOG_SYNC_THRESHOLD 100  // Sync every 100 logs
+#define LOG_SYNC_INTERVAL_MS 500  // Or every 500ms
+
+static char log_write_buffer[LOG_BUFFER_SIZE];
+static ssize_t log_buffer_offset = 0;
+static int log_write_count = 0;
+static pthread_mutex_t log_buffer_mutex = PTHREAD_MUTEX_INITIALIZER;
+static time_t last_sync_time = 0;
+
+// Flush batched logs to disk
+static void flush_log_buffer() {
+    if (log_buffer_offset > 0 && latestlog_fd != -1) {
+        write(latestlog_fd, log_write_buffer, log_buffer_offset);
+        // Sync only on explicit flush, not on every write
+        fdatasync(latestlog_fd);
+        log_buffer_offset = 0;
+        log_write_count = 0;
+        last_sync_time = time(NULL);
+    }
+}
+
 static bool recordBuffer(char* buf, ssize_t len) {
     if (strstr(buf, "Session ID is")) return false;
-    if (latestlog_fd != -1)
-    {
-        write(latestlog_fd, buf, len);
-        fdatasync(latestlog_fd);
+    if (latestlog_fd == -1) return true;
+
+    pthread_mutex_lock(&log_buffer_mutex);
+    
+    // Check if we need to flush (buffer full or timeout)
+    time_t current_time = time(NULL);
+    bool should_flush = (log_buffer_offset + len >= LOG_BUFFER_SIZE) ||
+                       (log_write_count >= LOG_SYNC_THRESHOLD) ||
+                       (current_time - last_sync_time >= (LOG_SYNC_INTERVAL_MS / 1000));
+
+    // Add to buffer
+    if (log_buffer_offset + len < LOG_BUFFER_SIZE) {
+        memcpy(log_write_buffer + log_buffer_offset, buf, len);
+        log_buffer_offset += len;
+        log_write_count++;
+    } else {
+        // If buffer is full, flush first then add
+        flush_log_buffer();
+        memcpy(log_write_buffer + log_buffer_offset, buf, len);
+        log_buffer_offset += len;
+        log_write_count++;
     }
+
+    if (should_flush) {
+        flush_log_buffer();
+    }
+
+    pthread_mutex_unlock(&log_buffer_mutex);
     return true;
 }
 
@@ -62,6 +110,12 @@ static void *logger_thread() {
             (*env)->DeleteLocalRef(env, writeString);
         }
     }
+    
+    // Flush remaining logs on exit
+    pthread_mutex_lock(&log_buffer_mutex);
+    flush_log_buffer();
+    pthread_mutex_unlock(&log_buffer_mutex);
+    
     (*dvm)->DetachCurrentThread(dvm);
     return NULL;
 }
@@ -72,6 +126,12 @@ Java_com_movtery_zalithlauncher_bridge_LoggerBridge_start(JNIEnv *env, __attribu
     {
         int localfd = latestlog_fd;
         latestlog_fd = -1;
+        
+        // Flush any remaining logs before closing
+        pthread_mutex_lock(&log_buffer_mutex);
+        flush_log_buffer();
+        pthread_mutex_unlock(&log_buffer_mutex);
+        
         close(localfd);
     }
 
@@ -143,8 +203,10 @@ _Noreturn void nominal_exit(int code, bool is_signal) {
     jmethodID exitMethod = (*env)->GetStaticMethodID(env, systemClass, "exit", "(I)V");
     (*env)->CallStaticVoidMethod(env, systemClass, exitMethod, 0);
     // System.exit() should not ever return, but the compiler doesn't know about that
-    // so put a while loop here
-    while(1) {}
+    // Replace busy-wait with pause() to avoid spinning CPU
+    while(1) {
+        pause();  // Sleep until signal received (much more efficient)
+    }
 }
 
 JNIEXPORT void JNICALL Java_com_movtery_zalithlauncher_bridge_LoggerBridge_append(JNIEnv *env, __attribute((unused)) jclass clazz, jstring text) {
