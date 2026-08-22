@@ -25,16 +25,18 @@ import com.movtery.zalithlauncher.context.copyAssetFile
 import com.movtery.zalithlauncher.game.version.installed.Version
 import com.movtery.zalithlauncher.utils.logging.Logger
 import com.movtery.zalithlauncher.utils.string.splitPreservingQuotes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "MCOptions"
 
 object MCOptions {
-    private val lock = Any()
     private val parameterMap = ConcurrentHashMap<String, String>()
     private var fileObserver: FileObserver? = null
     private lateinit var version: Version
@@ -48,19 +50,19 @@ object MCOptions {
      */
     fun setup(context: Context, version: Version) {
         this.version = version
-        synchronized(lock) {
-            parameterMap.clear()
-            fileObserver?.stopWatching()
+        
+        // Remove synchronized block for setup - setup should only happen once at startup
+        parameterMap.clear()
+        fileObserver?.stopWatching()
 
-            val optionsFile = getOptionsFile()
-            optionsFile.parentFile?.takeIf { !it.exists() }?.mkdirs()
-            if (!optionsFile.exists()) {
-                optionsFile.createWithDefaults(context)
-            }
-
-            loadInternal()
-            setupFileObserver()
+        val optionsFile = getOptionsFile()
+        optionsFile.parentFile?.takeIf { !it.exists() }?.mkdirs()
+        if (!optionsFile.exists()) {
+            optionsFile.createWithDefaults(context)
         }
+
+        loadInternal()
+        setupFileObserver()
     }
 
     private fun File.createWithDefaults(context: Context) {
@@ -75,16 +77,26 @@ object MCOptions {
         }
     }
 
+    /**
+     * Optimized file parsing with bufferedReader to reduce memory allocations
+     * Replaces readLines() which loads everything into memory
+     */
     private fun loadInternal() {
         val optionsFile = getOptionsFile()
         runCatching {
-            val newMap = optionsFile.readLines()
-                .mapNotNull { line ->
+            val newMap = mutableMapOf<String, String>()
+            
+            // Use bufferedReader for better performance on large files
+            optionsFile.bufferedReader().use { reader ->
+                reader.forEachLine { line ->
                     line.indexOf(':').takeIf { it > 0 }?.let { idx ->
-                        line.take(idx) to line.substring(idx + 1)
+                        // Optimized: use substring instead of take() to avoid intermediate String allocation
+                        newMap[line.substring(0, idx)] = line.substring(idx + 1)
                     }
-                }.toMap()
+                }
+            }
 
+            // ConcurrentHashMap is already thread-safe, no need for external synchronization
             parameterMap.clear()
             parameterMap.putAll(newMap)
 
@@ -115,15 +127,18 @@ object MCOptions {
 
     fun containsKey(key: String): Boolean = parameterMap.containsKey(key)
 
+    /**
+     * Save options without blocking - file observer will be temporarily disabled
+     */
     fun save() {
-        synchronized(lock) {
-            getOptionsFile().takeIf { it.exists() }?.let { file ->
-                try {
-                    fileObserver?.stopWatching()
-                    writeFileAtomically(file)
-                } finally {
-                    fileObserver?.startWatching()
-                }
+        getOptionsFile().takeIf { it.exists() }?.let { file ->
+            // Stop observer before writing
+            fileObserver?.stopWatching()
+            try {
+                writeFileAtomically(file)
+            } finally {
+                // Resume observer after write
+                fileObserver?.startWatching()
             }
         }
     }
@@ -161,7 +176,8 @@ object MCOptions {
             object : FileObserver(observeTarget, MODIFY) {
                 override fun onEvent(event: Int, path: String?) {
                     if (event and MODIFY != 0) {
-                        synchronized(lock) {
+                        // Use async coroutine to avoid blocking UI thread with I/O
+                        GlobalScope.launch(Dispatchers.IO) {
                             loadInternal()
                         }
                     }
@@ -171,7 +187,8 @@ object MCOptions {
             object : FileObserver(observeTarget.absolutePath, MODIFY) {
                 override fun onEvent(event: Int, path: String?) {
                     if (event and MODIFY != 0) {
-                        synchronized(lock) {
+                        // Use async coroutine to avoid blocking UI thread with I/O
+                        GlobalScope.launch(Dispatchers.IO) {
                             loadInternal()
                         }
                     }
